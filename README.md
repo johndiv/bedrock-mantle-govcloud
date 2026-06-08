@@ -32,19 +32,63 @@ cdk deploy --profile govcloud
 
 ## Usage
 
-After deployment, retrieve the API key and call the endpoint:
+The Mantle endpoint (`https://bedrock-mantle.us-gov-west-1.api.aws`) exposes an OpenAI-compatible API backed by Amazon Bedrock. It supports two authentication methods:
+
+### Authentication Methods
+
+**1. API Key (Bearer Token)** — Uses the service-specific credential stored in Secrets Manager. This works like a standard OpenAI API key, making it easy to integrate with existing OpenAI-compatible clients and SDKs.
+
+**2. SigV4 (AWS Profile Credentials)** — Signs requests using your AWS IAM credentials via Signature Version 4. No API key retrieval needed; authentication is handled directly by your configured AWS profile. This is the standard AWS authentication mechanism.
+
+### Test Client
+
+The included `test_client.sh` demonstrates both authentication approaches:
+
+```bash
+# List models via API key (Bearer token)
+./test_client.sh models
+
+# List models via SigV4 (AWS profile credentials)
+./test_client.sh models-sigv4
+
+# Send a chat message via API key
+./test_client.sh chat "Hello, world"
+```
+
+By default the client uses the `govcloud` AWS profile. Override with `AWS_PROFILE`:
+
+```bash
+AWS_PROFILE=govcloud ./test_client.sh models
+```
+
+### Direct Usage Examples
+
+**API Key approach** — retrieve the key from Secrets Manager and pass it as a Bearer token:
 
 ```bash
 API_KEY=$(aws secretsmanager get-secret-value \
   --secret-id bedrock-mantle-api-key \
   --query SecretString --output text \
-  --profile blue | python3 -c 'import sys,json;print(json.load(sys.stdin)["api_key"])')
+  --profile govcloud | python3 -c 'import sys,json;print(json.load(sys.stdin)["api_key"])')
 
-# OpenAI Responses API
-curl https://bedrock-mantle.us-gov-west-1.api.aws/openai/v1/responses \
-  -H "Authorization: Bearer $API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"model":"openai.gpt-5.4","input":"Hello"}'
+curl https://bedrock-mantle.us-gov-west-1.api.aws/openai/v1/models \
+  -H "Authorization: Bearer $API_KEY"
+```
+
+**SigV4 approach** — sign the request with AWS credentials (no API key needed):
+
+```python
+import boto3, requests, json
+from botocore.auth import SigV4Auth
+from botocore.awsrequest import AWSRequest
+
+region = 'us-gov-west-1'
+url = f"https://bedrock-mantle.{region}.api.aws/v1/models"
+session = boto3.Session(profile_name='govcloud')
+request = AWSRequest(method='GET', url=url, headers={'Content-Type': 'application/json'})
+SigV4Auth(session.get_credentials(), 'bedrock', region).add_auth(request)
+resp = requests.get(request.url, headers=dict(request.headers))
+print(json.dumps(resp.json(), indent=2))
 ```
 
 ## Destroy
