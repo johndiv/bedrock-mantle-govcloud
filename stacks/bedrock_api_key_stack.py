@@ -12,11 +12,14 @@ from aws_cdk import aws_secretsmanager as secretsmanager
 from constructs import Construct
 
 
+# NOTE: When using cr.Provider, the Lambda handler must RETURN a dict
+# (with optional PhysicalResourceId and Data fields). The Provider framework
+# handles sending the CloudFormation response. Do NOT use cfnresponse here.
 KEY_GENERATOR_CODE = """
 import os
 import json
 import boto3
-import cfnresponse
+
 
 def handler(event, context):
     iam_client = boto3.client('iam')
@@ -25,44 +28,11 @@ def handler(event, context):
     user_name = os.environ['IAM_USER_NAME']
     secret_arn = os.environ['SECRET_ARN']
 
-    try:
-        request_type = event['RequestType']
+    request_type = event['RequestType']
 
-        if request_type in ('Create', 'Update'):
-            if request_type == 'Update':
-                existing = iam_client.list_service_specific_credentials(
-                    UserName=user_name,
-                    ServiceName='bedrock.amazonaws.com'
-                )
-                for cred in existing.get('ServiceSpecificCredentials', []):
-                    iam_client.delete_service_specific_credential(
-                        UserName=user_name,
-                        ServiceSpecificCredentialId=cred['ServiceSpecificCredentialId']
-                    )
-
-            response = iam_client.create_service_specific_credential(
-                UserName=user_name,
-                ServiceName='bedrock.amazonaws.com'
-            )
-
-            api_key = response['ServiceSpecificCredential']['ServiceCredentialSecret']
-            credential_id = response['ServiceSpecificCredential']['ServiceSpecificCredentialId']
-
-            sm_client.put_secret_value(
-                SecretId=secret_arn,
-                SecretString=json.dumps({
-                    'api_key': api_key,
-                    'credential_id': credential_id,
-                    'user_name': user_name,
-                    'endpoint': 'https://bedrock-mantle.us-gov-west-1.api.aws/openai/v1'
-                })
-            )
-
-            cfnresponse.send(event, context, cfnresponse.SUCCESS, {
-                'CredentialId': credential_id
-            })
-
-        elif request_type == 'Delete':
+    if request_type in ('Create', 'Update'):
+        if request_type == 'Update':
+            # Clean up existing credentials before creating a new one
             existing = iam_client.list_service_specific_credentials(
                 UserName=user_name,
                 ServiceName='bedrock.amazonaws.com'
@@ -73,11 +43,46 @@ def handler(event, context):
                     ServiceSpecificCredentialId=cred['ServiceSpecificCredentialId']
                 )
 
-            cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
+        response = iam_client.create_service_specific_credential(
+            UserName=user_name,
+            ServiceName='bedrock.amazonaws.com'
+        )
 
-    except Exception as e:
-        print(f"Error: {str(e)}")
-        cfnresponse.send(event, context, cfnresponse.FAILED, {'Error': str(e)})
+        cred_detail = response['ServiceSpecificCredential']
+        api_key = cred_detail['ServicePassword']
+        credential_id = cred_detail['ServiceSpecificCredentialId']
+
+        sm_client.put_secret_value(
+            SecretId=secret_arn,
+            SecretString=json.dumps({
+                'api_key': api_key,
+                'credential_id': credential_id,
+                'user_name': user_name,
+                'endpoint': 'https://bedrock-mantle.us-gov-west-1.api.aws/openai/v1'
+            })
+        )
+
+        return {
+            'PhysicalResourceId': credential_id,
+            'Data': {
+                'CredentialId': credential_id
+            }
+        }
+
+    elif request_type == 'Delete':
+        existing = iam_client.list_service_specific_credentials(
+            UserName=user_name,
+            ServiceName='bedrock.amazonaws.com'
+        )
+        for cred in existing.get('ServiceSpecificCredentials', []):
+            iam_client.delete_service_specific_credential(
+                UserName=user_name,
+                ServiceSpecificCredentialId=cred['ServiceSpecificCredentialId']
+            )
+
+        return {
+            'PhysicalResourceId': event.get('PhysicalResourceId', 'none')
+        }
 """
 
 
@@ -190,11 +195,9 @@ class BedrockApiKeyStack(Stack):
         CfnOutput(self, "UsageExample",
             value=(
                 "curl https://bedrock-mantle.us-gov-west-1.api.aws/openai/v1/chat/completions "
-                '-H "Authorization: Bearer $(aws secretsmanager get-secret-value '
-                '--secret-id bedrock-mantle-api-key --query SecretString --output text | '
-                'python3 -c \'import sys,json;print(json.load(sys.stdin)[\"api_key\"])\')" '
+                '-H "Authorization: Bearer <API_KEY>" '
                 '-H "Content-Type: application/json" '
-                '-d \'{"model":"us.anthropic.claude-sonnet-4-6","messages":[{"role":"user","content":"Hello"}]}\''
+                '-d \'{"model":"us.anthropic.claude-3-5-sonnet-20241022-v2:0","messages":[{"role":"user","content":"Hello"}]}\''
             ),
             description="Example curl command using the API key from Secrets Manager",
         )

@@ -51,8 +51,11 @@ The included `test_client.sh` demonstrates both authentication approaches:
 # List models via SigV4 (AWS profile credentials)
 ./test_client.sh models-sigv4
 
-# Send a chat message via API key
+# Send a chat completion request via API key
 ./test_client.sh chat "Hello, world"
+
+# Use a different model
+BEDROCK_MODEL=us.meta.llama3-2-90b-instruct-v1:0 ./test_client.sh chat "Hi"
 ```
 
 By default the client uses the `govcloud` AWS profile. Override with `AWS_PROFILE`:
@@ -83,10 +86,11 @@ from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 
 region = 'us-gov-west-1'
-url = f"https://bedrock-mantle.{region}.api.aws/v1/models"
-session = boto3.Session(profile_name='govcloud')
+url = f"https://bedrock-mantle.{region}.api.aws/openai/v1/models"
+session = boto3.Session(profile_name='govcloud', region_name=region)
+credentials = session.get_credentials().get_frozen_credentials()
 request = AWSRequest(method='GET', url=url, headers={'Content-Type': 'application/json'})
-SigV4Auth(session.get_credentials(), 'bedrock', region).add_auth(request)
+SigV4Auth(credentials, 'bedrock', region).add_auth(request)
 resp = requests.get(request.url, headers=dict(request.headers))
 print(json.dumps(resp.json(), indent=2))
 ```
